@@ -852,7 +852,7 @@ function parseSms(){
  else if(low.includes('visa')||low.includes('mastercard')||low.includes('carte')||low.includes('paysika')||low.includes('uba')||low.includes('afriland'))acc='card';
  else if(low.includes('orange'))acc='om';
 
- const nums=[...raw.matchAll(/(\d[\d\s.,]*)\s*(fcfa|xaf|f)/gi)].map(m=>N(m[1])).filter(n=>n>0);
+ const nums=[...raw.matchAll(/(\d[\d\s.,]*)\s*(fcfa|xaf|f )/gi)].map(m=>N(m[1])).filter(n=>n>0);
  const amt=nums[0]||0;
  const feeMatch=raw.match(/frais\s*[:\-]?\s*(\d[\d\s.,]*)/i);
  const fee=feeMatch?N(feeMatch[1]):0;
@@ -860,7 +860,7 @@ function parseSms(){
 
  $('sms-res').innerHTML=`<div class="card">
   <div class="kv"><span>Compte détecté</span><b>${accOf(acc).icon} ${esc(accOf(acc).name)}</b></div>
-  <div class="kv"><span>Type détecté</span><b class="${isIn?'pos':'neg'}">${isIn?'Entrée d'argent (+)':'Dépense / Sortie (−)'}</b></div>
+  <div class="kv"><span>Type détecté</span><b class="${isIn?'pos':'neg'}">${isIn?'Entrée d\'argent (+)':'Dépense / Sortie (−)'}</b></div>
   <div class="kv"><span>Montant détecté</span><b>${F(amt)}</b></div>
   ${fee?`<div class="kv"><span>Frais détectés</span><b class="wrn">${F(fee)}</b></div>`:''}
   <button class="btn" onclick="applySms('${acc}',${amt},${fee},${isIn})">Continuer avec ces informations ›</button>
@@ -990,7 +990,7 @@ function sheetEnv(id){const e=id?envOf(id):{icon:'📁',name:''};
 function saveEnv(id){const n=$('ev-name').value.trim();if(!n)return toast('Donnez un nom',true);
  if(id){const e=envOf(id);e.name=n;e.icon=$('ev-ico').value||'📁';}else S.envelopes.push({id:uid(),icon:$('ev-ico').value||'📁',name:n});
  closeSheet();refresh();}
-function delEnv(id){if(Math.round(envBal(id))!==0)return toast('Videz l'enveloppe avant suppression',true);
+function delEnv(id){if(Math.round(envBal(id))!==0)return toast('Videz l\'enveloppe avant suppression',true);
  if(S.tx.some(t=>t.env===id||t.to===id))return toast('Historique existant : suppression impossible',true);
  S.envelopes=S.envelopes.filter(e=>e.id!==id);closeSheet();refresh();}
 
@@ -1067,7 +1067,7 @@ function calcProd(){const p=readProd(),c=prodCost(p),sug=roundPrice(c.unit*(1+p.
 function saveProd(bid,pid){const p=readProd();if(!p.name)return toast('Nom requis',true);const b=bizOf(bid);b.products=b.products||[];
  if(pid)Object.assign(b.products.find(x=>x.id===pid),p);else b.products.push(Object.assign({id:uid()},p));closeSheet();refresh();toast('Produit enregistré');}
 function delProd(bid,pid){if(!confirm('Supprimer ?'))return;const b=bizOf(bid);b.products=b.products.filter(x=>x.id!==pid);closeSheet();refresh();}
-function sheetSale(bid){const bs=S.biz.filter(b=>b.type!=='projet');if(!bs.length){closeSheet();return toast('Créez d'abord un business',true);}
+function sheetSale(bid){const bs=S.biz.filter(b=>b.type!=='projet');if(!bs.length){closeSheet();return toast('Créez d\'abord un business',true);}
  const b=bid?bizOf(bid):bs[0];
  openSheet(`<h2>🧾 Nouvelle vente</h2>
  <label>Business</label><select id="sl-biz" onchange="sheetSale(this.value)">${bs.map(x=>`<option value="${x.id}" ${x.id===b.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>
