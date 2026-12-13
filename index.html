@@ -860,7 +860,7 @@ function parseSms(){
 
  $('sms-res').innerHTML=`<div class="card">
   <div class="kv"><span>Compte détecté</span><b>${accOf(acc).icon} ${esc(accOf(acc).name)}</b></div>
-  <div class="kv"><span>Type détecté</span><b class="${isIn?'pos':'neg'}">${isIn?'Entrée d\'argent (+)':'Dépense / Sortie (−)'}</b></div>
+  <div class="kv"><span>Type détecté</span><b class="${isIn?'pos':'neg'}">${isIn?'Entrée d'argent (+)':'Dépense / Sortie (−)'}</b></div>
   <div class="kv"><span>Montant détecté</span><b>${F(amt)}</b></div>
   ${fee?`<div class="kv"><span>Frais détectés</span><b class="wrn">${F(fee)}</b></div>`:''}
   <button class="btn" onclick="applySms('${acc}',${amt},${fee},${isIn})">Continuer avec ces informations ›</button>
