@@ -1,0 +1,118 @@
+// OXF Budget : service d'envoi des notifications (Cloudflare Worker, gratuit)
+// À configurer dans Cloudflare : une liaison KV nommée OXF et une variable PROJECT_ID
+// (l'identifiant de votre projet Firebase, par exemple "oxf-budget").
+const enc = new TextEncoder();
+const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
+const json = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json', ...CORS } });
+
+/* ---------- clés VAPID (créées automatiquement au premier appel) ---------- */
+async function vapid(env) {
+  let v = await env.OXF.get('vapid', 'json');
+  if (!v) {
+    const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    v = { pub: b64u(await crypto.subtle.exportKey('raw', k.publicKey)), jwk: await crypto.subtle.exportKey('jwk', k.privateKey) };
+    await env.OXF.put('vapid', JSON.stringify(v));
+  }
+  return v;
+}
+async function vapidHeader(endpoint, v) {
+  const head = b64u(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const body = b64u(enc.encode(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: 'mailto:contact@oxf-budget.app' })));
+  const key = await crypto.subtle.importKey('jwk', v.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(head + '.' + body));
+  return `vapid t=${head}.${body}.${b64u(sig)}, k=${v.pub}`;
+}
+
+/* ---------- chiffrement Web Push (RFC 8291, aes128gcm) ---------- */
+async function hkdf(salt, ikm, info, len) {
+  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, k, len * 8));
+}
+async function encryptPayload(text, sub) {
+  const uaPub = unb64u(sub.keys.p256dh), auth = unb64u(sub.keys.auth);
+  const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+  const uaKey = await crypto.subtle.importKey('raw', uaPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, eph.privateKey, 256));
+  const ikm = await hkdf(auth, shared, cat(enc.encode('WebPush: info\0'), uaPub, asPub), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, enc.encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdf(salt, ikm, enc.encode('Content-Encoding: nonce\0'), 12);
+  const key = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, cat(enc.encode(text), new Uint8Array([2]))));
+  const rs = new Uint8Array([0, 0, 16, 0]); // 4096
+  return cat(salt, rs, new Uint8Array([asPub.length]), asPub, ct);
+}
+async function sendPush(sub, data, v) {
+  const r = await fetch(sub.endpoint, { method: 'POST', body: await encryptPayload(JSON.stringify(data), sub),
+    headers: { Authorization: await vapidHeader(sub.endpoint, v), 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'normal' } });
+  return r.status;
+}
+async function pushUser(env, uid, data, v) {
+  const rec = await env.OXF.get('sub:' + uid, 'json'); if (!rec || !rec.subs || !rec.subs.length) return 0;
+  const keep = []; let ok = 0;
+  for (const s of rec.subs) { try { const st = await sendPush(s, data, v); if (st === 404 || st === 410) continue; if (st < 300) ok++; keep.push(s); } catch (e) { keep.push(s); } }
+  if (keep.length !== rec.subs.length) { rec.subs = keep; await env.OXF.put('sub:' + uid, JSON.stringify(rec)); }
+  return ok;
+}
+
+/* ---------- vérification du compte Firebase ---------- */
+let CERTS = null, CERTS_AT = 0;
+async function verify(req, env) {
+  const tok = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/, ''); if (!tok) throw new Error('Non connecté');
+  const [h, p, s] = tok.split('.'), head = JSON.parse(new TextDecoder().decode(unb64u(h))), pay = JSON.parse(new TextDecoder().decode(unb64u(p)));
+  const now = Date.now() / 1000;
+  if (pay.aud !== env.PROJECT_ID || pay.iss !== 'https://securetoken.google.com/' + env.PROJECT_ID || pay.exp < now || !pay.sub) throw new Error('Jeton invalide');
+  if (!CERTS || Date.now() - CERTS_AT > 3600e3) { CERTS = (await (await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')).json()).keys; CERTS_AT = Date.now(); }
+  const jwk = CERTS.find(k => k.kid === head.kid); if (!jwk) throw new Error('Clé inconnue');
+  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unb64u(s), enc.encode(h + '.' + p))) throw new Error('Signature invalide');
+  return { uid: pay.sub, token: tok };
+}
+async function readGroup(env, gid, token) {
+  const r = await fetch(`https://firestore.googleapis.com/v1/projects/${env.PROJECT_ID}/databases/(default)/documents/groups/${encodeURIComponent(gid)}`, { headers: { Authorization: 'Bearer ' + token } });
+  if (!r.ok) throw new Error('Groupe inaccessible');
+  const f = (await r.json()).fields || {};
+  return { name: (f.name || {}).stringValue || 'Groupe', members: (((f.members || {}).arrayValue || {}).values || []).map(x => x.stringValue) };
+}
+
+/* ---------- routes ---------- */
+export default {
+  async fetch(req, env) {
+    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    const path = new URL(req.url).pathname;
+    try {
+      const v = await vapid(env);
+      if (path === '/vapid') return json({ key: v.pub });
+      if (req.method !== 'POST') return json({ ok: true, service: 'OXF Budget notifications' });
+      const me = await verify(req, env), body = await req.json().catch(() => ({}));
+      const key = 'sub:' + me.uid, rec = (await env.OXF.get(key, 'json')) || { subs: [] };
+      if (path === '/subscribe') {
+        if (body.sub && body.sub.endpoint) { rec.subs = rec.subs.filter(s => s.endpoint !== body.sub.endpoint).concat([{ endpoint: body.sub.endpoint, keys: body.sub.keys }]).slice(-5); }
+        if ('remind' in body) rec.remind = body.remind;
+        rec.name = String(body.name || '').slice(0, 40); await env.OXF.put(key, JSON.stringify(rec)); return json({ ok: true });
+      }
+      if (path === '/unsubscribe') { rec.subs = rec.subs.filter(s => s.endpoint !== body.endpoint); await env.OXF.put(key, JSON.stringify(rec)); return json({ ok: true });}
+      if (path === '/test') return json({ sent: await pushUser(env, me.uid, { title: 'OXF Budget', body: 'Les notifications marchent sur ce téléphone.', url: './' }, v) });
+      if (path === '/notify') {
+        const g = await readGroup(env, String(body.gid || ''), me.token);
+        if (!g.members.includes(me.uid)) return json({ error: 'Pas membre' }, 403);
+        const data = { title: g.name, body: String(body.body || 'Nouveau message').slice(0, 180), url: './#grp=' + body.gid, tag: 'g-' + body.gid };
+        let sent = 0; for (const u of g.members) if (u !== me.uid) sent += await pushUser(env, u, data, v);
+        return json({ sent });
+      }
+      return json({ error: 'Route inconnue' }, 404);
+    } catch (e) { return json({ error: e.message }, 401); }
+  },
+  async scheduled(event, env) { // rappel quotidien, à l'heure choisie (heure de Douala, UTC+1)
+    const v = await vapid(env), hour = (new Date().getUTCHours() + 1) % 24; let cursor;
+    do {
+      const l = await env.OXF.list({ prefix: 'sub:', cursor }); cursor = l.list_complete ? null : l.cursor;
+      for (const k of l.keys) { const rec = await env.OXF.get(k.name, 'json');
+        if (rec && rec.remind === hour) await pushUser(env, k.name.slice(4), { title: 'OXF Budget', body: (rec.name ? rec.name + ', a' : 'A') + 'vez-vous noté vos dépenses d\'aujourd\'hui ?', url: './', tag: 'rappel' }, v); }
+    } while (cursor);
+  }
+};

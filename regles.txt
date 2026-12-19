@@ -1,0 +1,80 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signed() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function grp(gid) { return get(/databases/$(database)/documents/groups/$(gid)).data; }
+    function isMember(gid) { return signed() && me() in grp(gid).members; }
+    function isAdmin(gid) { return signed() && me() in grp(gid).admins; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // Vos données personnelles : vous seule
+    match /users/{uid}/{document=**} {
+      allow read, write: if signed() && me() == uid;
+    }
+
+    // Codes d'invitation
+    match /invites/{code} {
+      allow get: if signed();
+      allow create: if signed()
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.gid)).data.owner == me();
+    }
+
+    // Groupes (10 personnes au plus)
+    match /groups/{gid} {
+      allow read: if signed() && me() in resource.data.members;
+      allow create: if signed()
+        && request.resource.data.owner == me()
+        && request.resource.data.members == [me()]
+        && request.resource.data.admins == [me()];
+      allow delete: if signed() && resource.data.owner == me();
+      allow update: if signed() && request.resource.data.members.size() <= 10 && (
+        // la créatrice (et les admins qu'elle nomme) gèrent le groupe
+        (me() in resource.data.admins
+          && request.resource.data.owner == resource.data.owner
+          && resource.data.owner in request.resource.data.members)
+        // rejoindre avec le bon code
+        || (!(me() in resource.data.members)
+          && request.resource.data.joinCode == resource.data.code
+          && request.resource.data.members.hasAll(resource.data.members)
+          && request.resource.data.members.removeAll(resource.data.members) == [me()]
+          && changed().hasOnly(['members', 'info', 'joinCode']))
+        // quitter le groupe
+        || (me() in resource.data.members && me() != resource.data.owner
+          && request.resource.data.members == resource.data.members.removeAll([me()])
+          && changed().hasOnly(['members', 'admins', 'info']))
+        // dernier message (pastilles « non lu »)
+        || (me() in resource.data.members
+          && changed().hasOnly(['last'])
+          && request.resource.data.last.uid == me())
+      );
+
+      match /msgs/{id} {
+        allow read: if isMember(gid);
+        allow create: if isMember(gid) && request.resource.data.uid == me();
+        allow delete: if isMember(gid) && resource.data.uid == me();
+      }
+      match /cards/{cid} {
+        allow read: if isMember(gid);
+        allow create: if isMember(gid) && request.resource.data.by == me();
+        allow update, delete: if isMember(gid) && (resource.data.by == me() || isAdmin(gid));
+        match /moves/{id} {
+          allow read: if isMember(gid);
+          allow create: if isMember(gid) && request.resource.data.uid == me();
+          allow delete: if isMember(gid) && resource.data.uid == me();
+        }
+      }
+      match /debts/{did} {
+        allow read: if isMember(gid);
+        allow create: if isMember(gid) && request.resource.data.by == me();
+        allow update, delete: if isMember(gid) && (resource.data.by == me() || isAdmin(gid));
+        match /pays/{id} {
+          allow read: if isMember(gid);
+          allow create: if isMember(gid) && request.resource.data.uid == me();
+          allow delete: if isMember(gid) && resource.data.uid == me();
+        }
+      }
+    }
+  }
+}

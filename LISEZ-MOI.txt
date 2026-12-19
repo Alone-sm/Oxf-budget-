@@ -1,0 +1,11 @@
+OXF Budget, version 3 (groupes et notifications)
+
+index.html      l'application
+config.js       vos réglages Firebase et notifications (à remplir, étape 8 du guide)
+sw.js           reçoit les notifications quand l'appli est fermée
+manifest.json   permet d'installer l'appli sur l'écran d'accueil
+icon-*.png, apple-touch-icon.png   les icônes
+regles.txt      règles de sécurité à coller dans Firestore (étape 6)
+worker.txt      code du service de notifications à coller dans Cloudflare (étape 7)
+
+Pour mettre l'appli à jour plus tard : déposez seulement le nouvel index.html.
